@@ -2,7 +2,7 @@
 
 > [🇺🇸 English](README.md) · 🇧🇷 Português
 
-Projeto prático de estudo de **Retrieval-Augmented Generation (RAG)** aplicado a documentos financeiros. O finlab baixa relatórios da SEC (10-K e 10-Q) do EDGAR, divide o texto em chunks semânticos, indexa tudo no Qdrant com três tipos de embedding e expõe uma API de busca híbrida com re-ranking por late interaction.
+Projeto prático de estudo de **Retrieval-Augmented Generation (RAG)** aplicado a documentos financeiros. O finlab baixa relatórios da SEC (10-K e 10-Q) do EDGAR, divide o texto em chunks semânticos, indexa tudo no Qdrant com três tipos de embedding e expõe uma API REST com dois endpoints: **busca híbrida** com re-ranking por late interaction e **respostas RAG** geradas por um LLM (via Groq) com base nos chunks recuperados.
 
 O objetivo é aprender construindo. Cada etapa do pipeline é pequena e fácil de trocar, para testar estratégias de chunking, embedding, fusão e re-ranking com texto financeiro real, denso e ruidoso.
 
@@ -28,7 +28,7 @@ Os filings da SEC são um bom laboratório de RAG:
 | 4 | **Recuperação híbrida:** combinar resultados densos e esparsos com Reciprocal Rank Fusion (RRF) | `api/services/search.py` |
 | 5 | **Re-ranking:** reordenar os candidatos fundidos com late interaction do ColBERT (MaxSim) | `api/services/search.py` |
 | 6 | **Serving:** expor a recuperação como API REST tipada | `api/` (FastAPI + Pydantic) |
-| 7 | **Geração** *(próximo)*: passar o contexto recuperado para um LLM e responder com citações | planejado |
+| 7 | **Geração:** passar o contexto recuperado para um LLM e devolver a resposta com os metadados das fontes | `api/services/rag.py`, `api/config/prompts.py` |
 | 8 | **Avaliação** *(próximo)*: medir a qualidade da recuperação e das respostas | planejado |
 
 ## Arquitetura
@@ -50,6 +50,12 @@ Os filings da SEC são um bom laboratório de RAG:
                  ├─▶ prefetch sparse top-20 ─┴─▶ fusão RRF top-15 ─▶ ColBERT MaxSim    │
                  │                                                   rerank top-k      │
                  └─▶ scores normalizados + texto + metadados ◀────────────────────────┘
+
+                 ┌───────────────────────────── RAG (online) ──────────────────────────┐
+                 │                                                                     │
+  POST /rag ────▶ SearchService.search(query, limit)  (mesmo pipeline acima)           │
+                 ├─▶ junta os textos como contexto ─▶ RAG_PROMPT ─▶ Groq chat (temp 0) │
+                 └─▶ resposta + fontes (metadados + score) ◀──────────────────────────┘
 ```
 
 ### Pipeline de recuperação em detalhe
@@ -74,6 +80,18 @@ O `SemanticChunker` faz mais que cortar a cada N tokens:
 
 > **Nota de estudo:** o clustering agrupa parágrafos pelo significado, não pela posição. Um chunk pode misturar parágrafos de partes diferentes do filing, o que ajuda o recall por tema mas pode perder contexto local. Comparar com chunking sequencial ou por janela deslizante é um bom experimento.
 
+### Geração (RAG) em detalhe
+
+O `RAGService` reaproveita a mesma instância de `SearchService` do `/search` (os modelos carregam uma vez só):
+
+1. Roda a busca híbrida com o `limit` pedido (padrão 3).
+2. Junta os textos dos chunks, separados por linha em branco, num bloco de `context`.
+3. Preenche o `RAG_PROMPT` (`api/config/prompts.py`) com o contexto e a pergunta.
+4. Chama o chat completions da Groq (`openai/gpt-oss-120b` por padrão, `temperature=0`).
+5. Devolve a resposta e, para cada fonte, os metadados (ticker, empresa, data do relatório, tipo de form) e o score normalizado.
+
+> **Nota de estudo:** o prompt ainda não pede citações inline nem que o modelo diga "não sei" quando o contexto não tem a resposta. Os dois são bons próximos experimentos e combinam com o objetivo de avaliação.
+
 ## Stack
 
 | Camada | Ferramentas |
@@ -82,6 +100,7 @@ O `SemanticChunker` faz mais que cortar a cada N tokens:
 | Chunking | sentence-transformers, HDBSCAN, tokenizers HF |
 | Embeddings | [fastembed](https://github.com/qdrant/fastembed): MiniLM (denso), BM25 (esparso), ColBERTv2 (late interaction) |
 | Banco vetorial | [Qdrant](https://qdrant.tech/) (named vectors, sparse vectors, multivector, prefetch aninhado) |
+| LLM | API da [Groq](https://groq.com/) (`openai/gpt-oss-120b` por padrão) |
 | API | FastAPI, Pydantic v2, pydantic-settings, Uvicorn |
 | Ferramental | Python 3.12, [uv](https://github.com/astral-sh/uv) |
 
@@ -97,12 +116,20 @@ finlab/
 │       ├── edgar_client.py    # busca o filing mais recente e extrai os Items escolhidos
 │       └── semantic_chunker.py
 └── api/
-    ├── main.py                # app FastAPI: GET /, POST /search
-    ├── config/settings.py     # configuração via variáveis de ambiente
-    ├── models/search.py       # schemas de request/response
+    ├── main.py                # app FastAPI: GET /, inclui os routers
+    ├── config/
+    │   ├── settings.py        # configuração via env (Qdrant, modelos, Groq)
+    │   └── prompts.py         # template do prompt RAG
+    ├── models/
+    │   ├── search.py          # schemas de request/response do /search
+    │   └── rag.py             # schemas de request/response do /rag
+    ├── routers/
+    │   ├── search.py          # POST /search (dono do SearchService compartilhado)
+    │   └── rag.py             # POST /rag
     └── services/
         ├── embeddings.py      # embedding da query (3 modelos)
-        └── search.py          # busca híbrida + rerank
+        ├── search.py          # busca híbrida + rerank
+        └── rag.py             # busca → prompt → Groq
 ```
 
 ## Como rodar
@@ -127,8 +154,10 @@ Crie um `.env` **tanto** em `api/` **quanto** em `ingestion/`, ou crie um symlin
 
 ```dotenv
 QDRANT_URL=http://localhost:6333
-QDRANT_API_KEY=
+QDRANT_API_KEY=                 # obrigatória nas settings da API; pode ficar vazia no Qdrant local
 EDGAR_IDENTITY_EMAIL=voce@exemplo.com
+GROQ_API_KEY=gsk_...            # obrigatória na API (POST /rag)
+# overrides opcionais (API): COLLECTION_NAME, DENSE_MODEL, SPARSE_MODEL, COLBERT_MODEL, GROQ_MODEL
 ```
 
 ### 4. Ingestão
@@ -153,4 +182,37 @@ curl -X POST localhost:8000/search \
   -d '{"query": "what are the main financial risks?", "limit": 3}'
 ```
 
+```bash
+curl -X POST localhost:8000/rag \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "What are Apple'"'"'s main supply chain risks?", "limit": 3}'
+```
+
+```json
+{
+  "query": "What are Apple's main supply chain risks?",
+  "answer": "...",
+  "metadata": [
+    {"ticker": "AAPL", "company_name": "Apple Inc.", "report_date": "2026-09-26", "form_type": "10-K", "score": 1.0}
+  ]
+}
+```
+
 A documentação interativa fica em `http://localhost:8000/docs`.
+
+## Estado atual
+
+Verificado em 18/12/2026 contra uma collection do Qdrant já populada:
+
+- ✅ `GET /`, `POST /search` e `POST /rag` funcionam de ponta a ponta.
+- ⚠️ As dependências da ingestão (`edgartools`, `hdbscan`, `sentence-transformers`, `transformers`) ainda não estão no `pyproject.toml`, então o `ingestion.py` falha com `ModuleNotFoundError: No module named 'edgar'` até rodar o `uv add` acima.
+- ⚠️ `ingestion/` ainda não tem `.env` próprio; crie um ou faça symlink para `api/.env`.
+- ⚠️ `/search` e `/rag` dão erro 500 se a collection não devolver nenhum ponto (`max()` sobre lista vazia).
+- ⚠️ A ingestão gera UUIDs aleatórios, então rodar `ingestion.py` de novo duplica os pontos. Recrie a collection antes.
+- 🧹 `ingestion/AAPL_10-K_1A_temp.md` é um arquivo de rascunho versionado no git, e a descrição no `pyproject.toml` ainda é o placeholder do template.
+
+## Próximos passos
+
+- Citações inline e regra de "não sei" no prompt RAG
+- Avaliação da qualidade da recuperação e das respostas (objetivo 8)
+- Mais tickers e filings, e filtros por metadados (ticker, tipo de form, data) na busca
