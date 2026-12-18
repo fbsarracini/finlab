@@ -217,8 +217,10 @@ Checked on 2026-12-18 against a populated Qdrant collection:
 - Evaluation of retrieval and answer quality (goal 8)
 - More tickers and filings, plus metadata filters (ticker, form type, date) on search
 
-/search
+## Tests
+
+###/search
 <img width="1453" height="855" alt="search-request" src="https://github.com/user-attachments/assets/676ac42a-3689-4242-a3c5-4101b7077819" />
 
-/rag
+###/rag
 <img width="1455" height="792" alt="rag-request" src="https://github.com/user-attachments/assets/53f0ccd0-462d-4cba-b7a3-e8db48e33633" />
