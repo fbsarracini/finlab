@@ -219,8 +219,8 @@ Checked on 2026-12-18 against a populated Qdrant collection:
 
 ## Tests
 
-###/search
+### search endpoint
 <img width="1453" height="855" alt="search-request" src="https://github.com/user-attachments/assets/676ac42a-3689-4242-a3c5-4101b7077819" />
 
-###/rag
+### rag endpoint
 <img width="1455" height="792" alt="rag-request" src="https://github.com/user-attachments/assets/53f0ccd0-462d-4cba-b7a3-e8db48e33633" />
