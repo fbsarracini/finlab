@@ -129,9 +129,6 @@ Crie um `.env` **tanto** em `api/` **quanto** em `ingestion/`, ou crie um symlin
 QDRANT_URL=http://localhost:6333
 QDRANT_API_KEY=
 EDGAR_IDENTITY_EMAIL=voce@exemplo.com
-# para a etapa de geração (em breve)
-OPENAI_API_KEY=
-GROQ_API_KEY=
 ```
 
 ### 4. Ingestão
